@@ -1,0 +1,172 @@
+`timescale 1ns/1ps
+
+module divider_engine #(
+    parameter int WIDTH     = 8,
+    parameter int CNT_WIDTH = $clog2(WIDTH)
+)(
+    input  logic                 clk,
+    input  logic                 rst_n,
+    input  logic                 start,
+    
+    input  logic [WIDTH-1:0]     scaled_dividend,
+    input  logic [WIDTH-1:0]     scaled_divisor,
+    input  logic                 early_done,
+    input  logic                 div_by_zero,
+    input  logic [WIDTH-1:0]     early_q,
+    input  logic [WIDTH-1:0]     early_r,
+    input  logic [CNT_WIDTH:0]   num_steps,
+    input  logic [CNT_WIDTH-1:0] out_dvd_zeros,
+
+    output logic                 done,
+    output logic                 busy,
+    output logic [WIDTH-1:0]     raw_q,
+    output logic [WIDTH-1:0]     raw_r
+);  
+
+    typedef enum logic [1:0] {
+        S_IDLE    = 2'b00,
+        S_DIV     = 2'b01,
+        S_RESTORE = 2'b10,
+        S_DONE    = 2'b11
+    } state_t;
+
+    state_t curr_state, next_state;
+
+    // Datapath Registers
+    logic [WIDTH:0]       a_reg;         // N+1 bits for sign handling
+    logic [WIDTH-1:0]     q_reg;         // Quotient / Shift register
+    logic [WIDTH-1:0]     m_reg;         // Divisor register
+    logic [CNT_WIDTH:0]   cnt_reg;       // Step down-counter
+    logic [CNT_WIDTH-1:0] dvd_zeros_reg; // Number of leading zeros in dividend
+
+    // Control wires (FSM -> Datapath)
+    logic load_en;
+    logic div_step_en;
+    logic restore_en;
+    
+
+    // Status wire (Datapath -> FSM)
+    logic cnt_is_done;
+
+    logic start_prev;
+
+    logic             a_sign;
+    logic [WIDTH-1:0] a_mag;
+
+    assign a_sign = a_reg[WIDTH];
+    assign a_mag  = a_reg[WIDTH-1:0];
+
+    logic [WIDTH:0] shifted_a;
+    logic [WIDTH:0] alu_result;
+
+    assign shifted_a   = {a_mag, q_reg[WIDTH-1]};
+    assign alu_result  = (a_sign) ? (shifted_a + {1'b0, m_reg}) : (shifted_a - {1'b0, m_reg});
+    assign cnt_is_done = (cnt_reg == 1'b1);
+
+    logic [WIDTH-1:0] dynamic_mask;
+    assign dynamic_mask = WIDTH'(( (WIDTH+1)'(1) << num_steps ) - 1'b1);
+
+    //start logic
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n)  begin
+            start_prev    <= '0;
+        end else begin
+            start_prev    <= start;
+        end
+    end
+
+    // Datapath Registers
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            a_reg         <= '0;
+            q_reg         <= '0;
+            dvd_zeros_reg <= '0;
+            m_reg         <= '0;
+            cnt_reg       <= '0;
+        end else if (load_en) begin
+            if (early_done) begin
+                a_reg         <= {1'b0, early_r};
+                q_reg         <= early_q;
+                dvd_zeros_reg <= '0;
+            end else begin
+                a_reg         <= '0;
+                q_reg         <= scaled_dividend;
+                m_reg         <= scaled_divisor;
+                cnt_reg       <= num_steps;
+                dvd_zeros_reg <= out_dvd_zeros;
+            end
+        end else if (div_step_en) begin
+            a_reg   <= alu_result;
+            q_reg   <= {q_reg[WIDTH-2:0], ~alu_result[WIDTH]};
+            cnt_reg <= cnt_reg - 1'b1;
+        end else if (restore_en) begin
+            a_reg   <= a_reg + {1'b0, m_reg};
+        end
+    end
+
+    // FSM State Register (Sequential)
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            curr_state <= S_IDLE;
+        end else begin
+            curr_state <= next_state;
+        end
+    end
+
+    // FSM Controller & Combinational Outputs
+    always_comb begin
+        next_state  = curr_state;
+        load_en     = 1'b0;
+        div_step_en = 1'b0;
+        restore_en  = 1'b0;
+        busy        = 1'b1;
+        done        = 1'b0;
+
+        case (curr_state)
+            S_IDLE: begin
+                busy = 1'b0;
+                if (start) begin
+                    load_en = 1'b1;
+                    if (early_done) begin
+                        next_state = S_DONE;
+                    end else begin
+                        next_state = S_DIV;
+                    end
+                end
+            end
+
+            S_DIV: begin
+                div_step_en = 1'b1;
+                if (cnt_is_done) begin
+                    next_state = S_RESTORE;
+                end
+            end
+
+            S_RESTORE: begin
+                if (a_sign) begin
+                    restore_en = 1'b1;
+                end
+                next_state = S_DONE;
+            end
+
+            S_DONE: begin
+                busy = 1'b0;
+                done = 1'b1;
+                if (!start) begin
+                    next_state = S_IDLE;
+                end
+            end
+
+            default: next_state = S_IDLE;
+        endcase
+
+        if (early_done) begin
+            raw_q = q_reg;
+            raw_r = a_mag;
+        end else begin
+            raw_q = q_reg & dynamic_mask;
+            raw_r = a_mag;
+        end
+    end
+
+endmodule
