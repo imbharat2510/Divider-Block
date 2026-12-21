@@ -1,2 +1,7 @@
 ﻿sim_divider
 waveform.vcd
+.vscode/
+*.vcd
+*.vvp
+a.out
+sim_lzc
