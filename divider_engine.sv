@@ -1,26 +1,26 @@
 `timescale 1ns/1ps
 
 module divider_engine #(
-    parameter int WIDTH     = 8,
-    parameter int CNT_WIDTH = $clog2(WIDTH)
+    parameter int WIDTH=8,
+    parameter int CNT_WIDTH=$clog2(WIDTH),
+    parameter int FRAC_BITS=4,
+    parameter int EXTENDED_WIDTH=WIDTH+FRAC_BITS
 )(
     input  logic                 clk,
     input  logic                 rst_n,
     input  logic                 start,
     
-    input  logic [WIDTH-1:0]     scaled_dividend,
+    input  logic [EXTENDED_WIDTH-1:0]     extended_dividend,
     input  logic [WIDTH-1:0]     scaled_divisor,
     input  logic                 early_done,
     input  logic                 div_by_zero,
     input  logic [WIDTH-1:0]     early_q,
-    input  logic [WIDTH-1:0]     early_r,
-    input  logic [CNT_WIDTH:0]   num_steps,
+    input  logic [$clog2(EXTENDED_WIDTH)+1:0]   num_steps,
     input  logic [CNT_WIDTH-1:0] out_dvd_zeros,
 
     output logic                 done,
     output logic                 busy,
-    output logic [WIDTH-1:0]     raw_q,
-    output logic [WIDTH-1:0]     raw_r
+    output logic [EXTENDED_WIDTH-1:0]     raw_q
 );  
 
     typedef enum logic [1:0] {
@@ -32,11 +32,13 @@ module divider_engine #(
 
     state_t curr_state, next_state;
 
+    localparam int STEP_W = $clog2(EXTENDED_WIDTH) + 2;
+
     // Datapath Registers
-    logic [WIDTH:0]       a_reg;         // N+1 bits for sign handling
-    logic [WIDTH-1:0]     q_reg;         // Quotient / Shift register
-    logic [WIDTH-1:0]     m_reg;         // Divisor register
-    logic [CNT_WIDTH:0]   cnt_reg;       // Step down-counter
+    logic [EXTENDED_WIDTH:0]       a_reg;         // N+1 bits for sign handling
+    logic [EXTENDED_WIDTH-1:0]     q_reg;         // Quotient / Shift register
+    logic [EXTENDED_WIDTH-1:0]     m_reg;         // Divisor register
+    logic [STEP_W:0]   cnt_reg;       // Step down-counter
     logic [CNT_WIDTH-1:0] dvd_zeros_reg; // Number of leading zeros in dividend
 
     // Control wires (FSM -> Datapath)
@@ -51,20 +53,22 @@ module divider_engine #(
     logic start_prev;
 
     logic             a_sign;
-    logic [WIDTH-1:0] a_mag;
+    logic [EXTENDED_WIDTH-1:0] a_mag;
 
-    assign a_sign = a_reg[WIDTH];
-    assign a_mag  = a_reg[WIDTH-1:0];
+    assign a_sign = a_reg[EXTENDED_WIDTH];
+    assign a_mag  = a_reg[EXTENDED_WIDTH-1:0];
 
-    logic [WIDTH:0] shifted_a;
-    logic [WIDTH:0] alu_result;
+    logic [EXTENDED_WIDTH:0] shifted_a;
+    logic [EXTENDED_WIDTH:0] alu_result;
 
-    assign shifted_a   = {a_mag, q_reg[WIDTH-1]};
+    assign shifted_a   = {a_mag, q_reg[EXTENDED_WIDTH-1]};
     assign alu_result  = (a_sign) ? (shifted_a + {1'b0, m_reg}) : (shifted_a - {1'b0, m_reg});
     assign cnt_is_done = (cnt_reg == 1'b1);
 
-    logic [WIDTH-1:0] dynamic_mask;
-    assign dynamic_mask = WIDTH'(( (WIDTH+1)'(1) << num_steps ) - 1'b1);
+    logic [EXTENDED_WIDTH-1:0] dynamic_mask;
+    logic [EXTENDED_WIDTH:0]   mask_shifted;
+    assign mask_shifted = ({{EXTENDED_WIDTH{1'b0}}, 1'b1} << num_steps) - 1'b1;
+    assign dynamic_mask = mask_shifted[EXTENDED_WIDTH-1:0];
 
     //start logic
     always_ff @(posedge clk or negedge rst_n) begin
@@ -74,6 +78,9 @@ module divider_engine #(
             start_prev    <= start;
         end
     end
+
+    logic start_posedge;
+    assign start_posedge = start & ~start_prev;
 
     // Datapath Registers
     always_ff @(posedge clk or negedge rst_n) begin
@@ -85,19 +92,18 @@ module divider_engine #(
             cnt_reg       <= '0;
         end else if (load_en) begin
             if (early_done) begin
-                a_reg         <= {1'b0, early_r};
                 q_reg         <= early_q;
                 dvd_zeros_reg <= '0;
             end else begin
                 a_reg         <= '0;
-                q_reg         <= scaled_dividend;
-                m_reg         <= scaled_divisor;
+                q_reg         <= extended_dividend;
+                m_reg         <= (EXTENDED_WIDTH)'(scaled_divisor);
                 cnt_reg       <= num_steps;
                 dvd_zeros_reg <= out_dvd_zeros;
             end
         end else if (div_step_en) begin
             a_reg   <= alu_result;
-            q_reg   <= {q_reg[WIDTH-2:0], ~alu_result[WIDTH]};
+            q_reg   <= {q_reg[EXTENDED_WIDTH-2:0], ~alu_result[EXTENDED_WIDTH]};
             cnt_reg <= cnt_reg - 1'b1;
         end else if (restore_en) begin
             a_reg   <= a_reg + {1'b0, m_reg};
@@ -125,7 +131,7 @@ module divider_engine #(
         case (curr_state)
             S_IDLE: begin
                 busy = 1'b0;
-                if (start) begin
+                if (start_posedge) begin
                     load_en = 1'b1;
                     if (early_done) begin
                         next_state = S_DONE;
@@ -162,10 +168,8 @@ module divider_engine #(
 
         if (early_done) begin
             raw_q = q_reg;
-            raw_r = a_mag;
         end else begin
             raw_q = q_reg & dynamic_mask;
-            raw_r = a_mag;
         end
     end
 

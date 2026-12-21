@@ -5,6 +5,8 @@ module divider_top_tb;
     localparam int WIDTH       = 8;
     localparam int CNT_WIDTH   = $clog2(WIDTH);
     localparam time CLK_PERIOD = 10ns;
+    localparam int FRAC_BITS   = 4;
+    localparam int EXTENDED_WIDTH=WIDTH+FRAC_BITS;
 
     logic                 clk;
     logic                 rst_n;
@@ -15,13 +17,13 @@ module divider_top_tb;
     logic                 done;
     logic                 busy;
     logic                 div_by_zero;
-    logic [WIDTH-1:0]     raw_q;
-    logic [WIDTH-1:0]     raw_r;
+    logic [EXTENDED_WIDTH-1:0]     raw_q;
 
     // DUT Instantiation
     divider_top #(
         .WIDTH    (WIDTH),
-        .CNT_WIDTH(CNT_WIDTH)
+        .CNT_WIDTH(CNT_WIDTH),
+        .FRAC_BITS(FRAC_BITS)
     ) dut (
         .clk        (clk),
         .rst_n      (rst_n),
@@ -31,8 +33,7 @@ module divider_top_tb;
         .done       (done),
         .busy       (busy),
         .div_by_zero(div_by_zero),
-        .raw_q      (raw_q),
-        .raw_r      (raw_r)
+        .raw_q      (raw_q)
     );
 
     // 100MHz Clock Generation
@@ -58,8 +59,8 @@ module divider_top_tb;
 
         while (!done) @(posedge clk);
 
-        $display("Input: %0d / %0d  ==>  raw_q = %0d, raw_r = %0d (div_by_zero = %0b)",
-                 in_dvd, in_dvs, raw_q, raw_r, div_by_zero);
+        $display("Input: %0d / %0d ==> raw_q = %0d (%.4f), div_by_zero = %0b",
+         in_dvd, in_dvs, raw_q, $itor(raw_q) / (1 << FRAC_BITS), div_by_zero);
         @(posedge clk);
     endtask
 
