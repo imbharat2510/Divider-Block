@@ -75,6 +75,9 @@ module divider_engine #(
         end
     end
 
+    logic start_posedge;
+    assign start_posedge = start & ~start_prev;
+
     // Datapath Registers
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -125,7 +128,7 @@ module divider_engine #(
         case (curr_state)
             S_IDLE: begin
                 busy = 1'b0;
-                if (start) begin
+                if (start_posedge) begin
                     load_en = 1'b1;
                     if (early_done) begin
                         next_state = S_DONE;
